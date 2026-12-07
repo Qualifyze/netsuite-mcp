@@ -39,7 +39,7 @@ class NetSuiteMCPServer {
       version: '1.0.0',
     }, {
       capabilities: {
-        tools: {}
+        tools: { listChanged: true }
       }
     });
 
@@ -246,6 +246,7 @@ class NetSuiteMCPServer {
 
       // Clear tools cache to fetch fresh tools
       this.mcpTools.clearCache();
+      await this.notifyToolsChanged();
 
       return {
         content: [
@@ -281,6 +282,17 @@ class NetSuiteMCPServer {
   }
 
   /**
+   * Tell the client to re-run tools/list (auth state changed the tool set)
+   */
+  async notifyToolsChanged() {
+    try {
+      await this.server.notification({ method: 'notifications/tools/list_changed' });
+    } catch (e) {
+      console.error('⚠️  list_changed notification failed:', e.message);
+    }
+  }
+
+  /**
    * Handle logout
    */
   async handleLogout() {
@@ -288,6 +300,7 @@ class NetSuiteMCPServer {
       await this.oauthManager.clearSession();
       this.mcpTools.clearCache();
       this.isAuthenticated = false;
+      await this.notifyToolsChanged();
 
       console.error('✅ Logged out successfully');
 
