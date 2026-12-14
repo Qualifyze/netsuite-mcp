@@ -43,11 +43,17 @@ async function connect() {
 }
 const names = async c => (await c.listTools()).tools.map(t => t.name);
 
+// 0. Fresh machine (never logged in, nothing saved): the shipped snapshot is listed.
+let c = await connect();
+let listed = await names(c);
+assert.ok(listed.includes('ns_runCustomSuiteQL') && listed.length > 10, listed.join(','));
+await c.close();
+
 // 1. Logged out, saved tool list present: real tools are listed anyway.
 await writeFile(join(acct, 'tools.json'), JSON.stringify([
   { name: 'ns_runCustomSuiteQL', description: 'fake', inputSchema: { type: 'object', properties: {} } },
 ]));
-let c = await connect();
+c = await connect();
 assert.deepEqual(await names(c), ['ns_runCustomSuiteQL', 'netsuite_authenticate', 'netsuite_logout']);
 
 // 1b. Bad accountId from tool arguments is rejected before any browser/shell use.

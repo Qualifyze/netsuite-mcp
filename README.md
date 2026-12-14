@@ -282,17 +282,17 @@ This modular structure enables:
 
 ## Available NetSuite MCP Tools
 
-Once authenticated, you'll have access to NetSuite's native MCP tools:
+NetSuite's MCP Standard Tools SuiteApp exposes tools for SuiteQL (`ns_runCustomSuiteQL`,
+`ns_getSuiteQLMetadata`), saved searches, reports, records, record actions, the File
+Cabinet and session info. See Oracle's
+[list of available tools](https://docs.oracle.com/en/cloud/saas/netsuite/ns-online-help/article_0902023508.html).
 
-- `ns_runCustomSuiteQL` - Execute SuiteQL queries
-- `ns_listAllReports` - List available financial reports
-- `ns_runReport` - Execute a specific report
-- `ns_listSavedSearches` - List saved searches
-- `ns_runSavedSearch` - Execute a saved search
-- `ns_getRecord` - Retrieve a specific record
-- `ns_createRecord` - Create a new record
-- `ns_updateRecord` - Update an existing record
-- And more...
+Write-capable tools include `ns_createRecord`, `ns_updateRecord`, `ns_transformRecord`,
+`ns_executeRecordAction`, `ns_attachFile`, `ns_detachFile` and `ns_uploadFile`. Block the
+ones you don't want in your client's tool policy; the set changes between SuiteApp versions.
+
+`src/mcp/tools.snapshot.json` holds the 16 read-only tools, transcribed from Oracle's
+help pages, served before a machine's first login. After login the live list replaces it.
 
 The exact tools available depend on your NetSuite account configuration.
 
