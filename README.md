@@ -262,6 +262,7 @@ This modular structure enables:
 - **NETSUITE_ACCOUNT_ID** - Your NetSuite account ID (required)
 - **NETSUITE_CLIENT_ID** - Your OAuth client ID (required)
 - **OAUTH_CALLBACK_PORT** - OAuth callback port (optional, default: 55182)
+- **NETSUITE_SESSIONS_DIR** - Where tokens and the saved tool list live (optional, default: `~/.netsuite-mcp/<NETSUITE_ACCOUNT_ID>`)
 
 ### Resolution Order
 
@@ -276,7 +277,7 @@ This modular structure enables:
    chmod 600 ~/.claude.json
    ```
 2. **No Secrets**: Client secrets not required (PKCE authentication)
-3. **Local Token Storage**: OAuth tokens stored in `sessions/` directory
+3. **Local Token Storage**: OAuth tokens stored in `~/.netsuite-mcp/<NETSUITE_ACCOUNT_ID>/`
 4. **Never Commit**: Don't commit config files with credentials to git
 
 ## Available NetSuite MCP Tools
@@ -304,7 +305,7 @@ The exact tools available depend on your NetSuite account configuration.
 5. **Authorization**: User approves access
 6. **Callback**: NetSuite redirects to `http://localhost:55182/callback` with authorization code
 7. **Token Exchange**: Server exchanges code for access/refresh tokens (public client pattern)
-8. **Session Storage**: Tokens stored in `sessions/<NETSUITE_ACCOUNT_ID>/session.json` (persists across restarts)
+8. **Session Storage**: Tokens stored in `~/.netsuite-mcp/<NETSUITE_ACCOUNT_ID>/session.json` (persists across restarts and package updates)
 9. **Auto-Refresh**: Tokens automatically refresh when expiring (5-minute buffer)
 
 ## Troubleshooting
@@ -336,14 +337,16 @@ Set custom port in your MCP config:
 
 ### Issue: Tools not appearing after authentication
 
-**Cause**: MCP clients cache tool list at session start
+MCP clients such as Claude Desktop fetch the tool list once and don't refresh it
+mid-session. So this server lists the NetSuite tools whether or not you are logged in;
+calling one before login returns "call netsuite_authenticate", and after the browser
+login the same tools work in the same chat.
 
-**Solution**:
-- **Restart chat** - Open new conversation
-- **Reconnect MCP** - Use `/mcp` command (Claude Code)
-- **Restart app** - Close and reopen your IDE
-
-This is normal MCP behavior - tool lists are fetched once per session.
+The list served is the last one fetched from NetSuite, saved to
+`~/.netsuite-mcp/<NETSUITE_ACCOUNT_ID>/tools.json`. On a machine that has never logged
+in, the fallback is `src/mcp/tools.snapshot.json` shipped with the package. If that
+file is missing, the very first login on a machine still needs one app restart.
+Refresh the snapshot by logging in once and copying the saved `tools.json` over it.
 
 ## Development
 

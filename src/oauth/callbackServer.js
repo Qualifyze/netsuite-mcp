@@ -45,7 +45,7 @@ export class CallbackServer {
       });
 
       // Set timeout for authentication (5 minutes)
-      setTimeout(() => {
+      this.timer = setTimeout(() => {
         if (this.server && this.server.listening) {
           this.close();
           this.authPromiseReject(new Error('Authentication timeout (5 minutes)'));
@@ -149,6 +149,7 @@ export class CallbackServer {
    * Close the server
    */
   close() {
+    clearTimeout(this.timer);
     if (this.server) {
       this.server.close();
       this.server = null;
