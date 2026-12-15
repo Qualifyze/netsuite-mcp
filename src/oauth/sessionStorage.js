@@ -2,6 +2,17 @@ import fs from 'fs/promises';
 import path from 'path';
 
 /**
+ * Write a file readable only by the current user, via temp file + rename so a
+ * concurrent reader never sees a half-written file.
+ */
+export async function writePrivateAtomic(file, contents) {
+  await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  await fs.writeFile(tmp, contents, { mode: 0o600 });
+  await fs.rename(tmp, file);
+}
+
+/**
  * Session storage for OAuth tokens
  * Handles reading and writing session data to disk
  */
@@ -17,8 +28,7 @@ export class SessionStorage {
    */
   async save(data) {
     try {
-      await fs.mkdir(this.storagePath, { recursive: true });
-      await fs.writeFile(this.sessionFile, JSON.stringify(data, null, 2));
+      await writePrivateAtomic(this.sessionFile, JSON.stringify(data, null, 2));
     } catch (error) {
       console.error('❌ Failed to save session:', error.message);
       throw error;

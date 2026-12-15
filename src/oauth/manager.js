@@ -42,6 +42,7 @@ export class OAuthManager {
 
     // Generate authorization URL
     const authUrl = this.buildAuthorizationUrl(accountId, clientId, redirectUri, state, pkce);
+    this.lastAuthUrl = authUrl;
 
     console.error(`\n🔐 NetSuite Authentication Required`);
     console.error(`📋 Opening browser for authentication...\n`);

@@ -262,6 +262,7 @@ This modular structure enables:
 - **NETSUITE_ACCOUNT_ID** - Your NetSuite account ID (required)
 - **NETSUITE_CLIENT_ID** - Your OAuth client ID (required)
 - **OAUTH_CALLBACK_PORT** - OAuth callback port (optional, default: 55182)
+- **NETSUITE_SESSIONS_DIR** - Where tokens and the saved tool list live (optional, default: `~/.netsuite-mcp/<NETSUITE_ACCOUNT_ID>`)
 
 ### Resolution Order
 
@@ -276,22 +277,22 @@ This modular structure enables:
    chmod 600 ~/.claude.json
    ```
 2. **No Secrets**: Client secrets not required (PKCE authentication)
-3. **Local Token Storage**: OAuth tokens stored in `sessions/` directory
+3. **Local Token Storage**: OAuth tokens stored in `~/.netsuite-mcp/<NETSUITE_ACCOUNT_ID>/`
 4. **Never Commit**: Don't commit config files with credentials to git
 
 ## Available NetSuite MCP Tools
 
-Once authenticated, you'll have access to NetSuite's native MCP tools:
+NetSuite's MCP Standard Tools SuiteApp exposes tools for SuiteQL (`ns_runCustomSuiteQL`,
+`ns_getSuiteQLMetadata`), saved searches, reports, records, record actions, the File
+Cabinet and session info. See Oracle's
+[list of available tools](https://docs.oracle.com/en/cloud/saas/netsuite/ns-online-help/article_0902023508.html).
 
-- `ns_runCustomSuiteQL` - Execute SuiteQL queries
-- `ns_listAllReports` - List available financial reports
-- `ns_runReport` - Execute a specific report
-- `ns_listSavedSearches` - List saved searches
-- `ns_runSavedSearch` - Execute a saved search
-- `ns_getRecord` - Retrieve a specific record
-- `ns_createRecord` - Create a new record
-- `ns_updateRecord` - Update an existing record
-- And more...
+Write-capable tools include `ns_createRecord`, `ns_updateRecord`, `ns_transformRecord`,
+`ns_executeRecordAction`, `ns_attachFile`, `ns_detachFile` and `ns_uploadFile`. Block the
+ones you don't want in your client's tool policy; the set changes between SuiteApp versions.
+
+`src/mcp/tools.snapshot.json` holds the 16 read-only tools, transcribed from Oracle's
+help pages, served before a machine's first login. After login the live list replaces it.
 
 The exact tools available depend on your NetSuite account configuration.
 
@@ -304,7 +305,7 @@ The exact tools available depend on your NetSuite account configuration.
 5. **Authorization**: User approves access
 6. **Callback**: NetSuite redirects to `http://localhost:55182/callback` with authorization code
 7. **Token Exchange**: Server exchanges code for access/refresh tokens (public client pattern)
-8. **Session Storage**: Tokens stored in `sessions/<NETSUITE_ACCOUNT_ID>/session.json` (persists across restarts)
+8. **Session Storage**: Tokens stored in `~/.netsuite-mcp/<NETSUITE_ACCOUNT_ID>/session.json` (persists across restarts and package updates)
 9. **Auto-Refresh**: Tokens automatically refresh when expiring (5-minute buffer)
 
 ## Troubleshooting
@@ -336,14 +337,16 @@ Set custom port in your MCP config:
 
 ### Issue: Tools not appearing after authentication
 
-**Cause**: MCP clients cache tool list at session start
+MCP clients such as Claude Desktop fetch the tool list once and don't refresh it
+mid-session. So this server lists the NetSuite tools whether or not you are logged in;
+calling one before login returns "call netsuite_authenticate", and after the browser
+login the same tools work in the same chat.
 
-**Solution**:
-- **Restart chat** - Open new conversation
-- **Reconnect MCP** - Use `/mcp` command (Claude Code)
-- **Restart app** - Close and reopen your IDE
-
-This is normal MCP behavior - tool lists are fetched once per session.
+The list served is the last one fetched from NetSuite, saved to
+`~/.netsuite-mcp/<NETSUITE_ACCOUNT_ID>/tools.json`. On a machine that has never logged
+in, the fallback is `src/mcp/tools.snapshot.json` shipped with the package. If that
+file is missing, the very first login on a machine still needs one app restart.
+Refresh the snapshot by logging in once and copying the saved `tools.json` over it.
 
 ## Development
 

@@ -4,14 +4,48 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { OAuthManager } from './oauth/manager.js';
+import { writePrivateAtomic } from './oauth/sessionStorage.js';
 import { NetSuiteMCPTools } from './mcp/tools.js';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
+import { homedir } from 'os';
+import { readFile } from 'fs/promises';
 
 // Get the directory where the script is located
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
-const projectRoot = dirname(__dirname); // Go up one level from src/ to project root
+// Tool list shipped with the package, used before the first successful fetch.
+// Refresh it by copying ~/.netsuite-mcp/<account>/tools.json over this file.
+const TOOLS_SNAPSHOT = join(__dirname, 'mcp', 'tools.snapshot.json');
+
+// Give the OAuth callback this long to land before the authenticate call returns
+// "pending". ponytail: fixed 45s, under the common 60s MCP client request timeout.
+const AUTH_WAIT_MS = 45 * 1000;
+
+const AUTH_TOOL = {
+  name: 'netsuite_authenticate',
+  description: 'Log in to NetSuite (opens a browser). Run this when a NetSuite tool says you are not authenticated. If NETSUITE_ACCOUNT_ID and NETSUITE_CLIENT_ID environment variables are set, they will be used automatically.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      accountId: {
+        type: 'string',
+        description: 'NetSuite Account ID (e.g., 1234567 or 1234567_SB1 for sandbox). Optional if NETSUITE_ACCOUNT_ID env var is set.'
+      },
+      clientId: {
+        type: 'string',
+        description: 'OAuth 2.0 Client ID from NetSuite integration record. Optional if NETSUITE_CLIENT_ID env var is set.'
+      }
+    },
+    required: []
+  }
+};
+
+const LOGOUT_TOOL = {
+  name: 'netsuite_logout',
+  description: 'Clear NetSuite authentication session and logout',
+  inputSchema: { type: 'object', properties: {} }
+};
 
 /**
  * NetSuite MCP Server
@@ -19,10 +53,14 @@ const projectRoot = dirname(__dirname); // Go up one level from src/ to project 
  */
 class NetSuiteMCPServer {
   constructor() {
-    // One sessions dir per account so prod and sandbox instances sharing the
-    // same install (npx cache) don't overwrite each other's tokens.
+    // One sessions dir per account so prod and sandbox instances don't overwrite
+    // each other's tokens. Lives in the home dir, not the install dir, so a new
+    // npx pin or a cache cleanup doesn't log the user out.
     const account = (process.env.NETSUITE_ACCOUNT_ID || 'default').replace(/[^\w-]/g, '_');
-    const sessionsPath = join(projectRoot, 'sessions', account);
+    const sessionsPath = join(process.env.NETSUITE_SESSIONS_DIR || join(homedir(), '.netsuite-mcp'), account);
+    this.toolsFile = join(sessionsPath, 'tools.json');
+    this.authPending = null;
+    this.refreshing = null;
 
     // Get callback port from environment or use default
     const callbackPort = parseInt(process.env.OAUTH_CALLBACK_PORT || '55182', 10);
@@ -52,86 +90,27 @@ class NetSuiteMCPServer {
    * Setup MCP protocol handlers
    */
   setupHandlers() {
-    // Handle tool listing
+    // Always list the full NetSuite tool set, logged in or not. Claude Desktop
+    // does not re-fetch tools mid-session, so the list must never depend on auth
+    // state. Calls made before login return a "run netsuite_authenticate" error.
     this.server.setRequestHandler(ListToolsRequestSchema, async () => {
-      try {
-        // Check if authenticated
-        this.isAuthenticated = await this.oauthManager.hasValidSession();
+      this.isAuthenticated = await this.oauthManager.hasValidSession();
+      let tools = await this.cachedTools();
 
-        // If not authenticated, return special authentication tool
-        if (!this.isAuthenticated) {
-          console.error('⚠️  Not authenticated - returning authentication tool');
-          return {
-            tools: [
-              {
-                name: 'netsuite_authenticate',
-                description: 'Authenticate with NetSuite to access MCP tools. Required before using any NetSuite tools. If NETSUITE_ACCOUNT_ID and NETSUITE_CLIENT_ID environment variables are set, they will be used automatically.',
-                inputSchema: {
-                  type: 'object',
-                  properties: {
-                    accountId: {
-                      type: 'string',
-                      description: 'NetSuite Account ID (e.g., 1234567 or 1234567_SB1 for sandbox). Optional if NETSUITE_ACCOUNT_ID env var is set.'
-                    },
-                    clientId: {
-                      type: 'string',
-                      description: 'OAuth 2.0 Client ID from NetSuite integration record. Optional if NETSUITE_CLIENT_ID env var is set.'
-                    }
-                  },
-                  required: []
-                }
-              },
-              {
-                name: 'netsuite_logout',
-                description: 'Clear NetSuite authentication session',
-                inputSchema: {
-                  type: 'object',
-                  properties: {}
-                }
-              }
-            ]
-          };
+      if (this.isAuthenticated) {
+        if (tools.length) {
+          // Serve the saved list now; refresh it in the background so a slow or
+          // failing NetSuite call can't stall or empty tools/list.
+          this.refreshTools().catch(e => console.error('⚠️  Background tool refresh failed:', e.message));
+        } else {
+          tools = await this.refreshTools().catch(e => {
+            console.error('❌ Error fetching tools:', e.message);
+            return [];
+          });
         }
-
-        // Fetch and return NetSuite MCP tools
-        console.error('✅ Authenticated - fetching NetSuite tools');
-        const tools = await this.mcpTools.fetchTools();
-
-        // Add logout tool to the list
-        const allTools = [
-          ...tools,
-          {
-            name: 'netsuite_logout',
-            description: 'Clear NetSuite authentication session and logout',
-            inputSchema: {
-              type: 'object',
-              properties: {}
-            }
-          }
-        ];
-
-        return { tools: allTools };
-
-      } catch (error) {
-        console.error('❌ Error in tools/list:', error.message);
-        // Return authentication tool on error
-        return {
-          tools: [
-            {
-              name: 'netsuite_authenticate',
-              description: 'Authenticate with NetSuite to access MCP tools. If NETSUITE_ACCOUNT_ID and NETSUITE_CLIENT_ID environment variables are set, they will be used automatically.',
-              inputSchema: {
-                type: 'object',
-                properties: {
-                  accountId: { type: 'string', description: 'NetSuite Account ID. Optional if NETSUITE_ACCOUNT_ID env var is set.' },
-                  clientId: { type: 'string', description: 'OAuth Client ID. Optional if NETSUITE_CLIENT_ID env var is set.' }
-                },
-                required: []
-              }
-            }
-          ]
-        };
       }
+
+      return { tools: [...tools, AUTH_TOOL, LOGOUT_TOOL] };
     });
 
     // Handle tool execution
@@ -156,12 +135,9 @@ class NetSuiteMCPServer {
             content: [
               {
                 type: 'text',
-                text: '❌ Not authenticated. Please use the netsuite_authenticate tool first.\n\n' +
-                      'Example:\n' +
-                      '{\n' +
-                      '  "accountId": "1234567",\n' +
-                      '  "clientId": "your-client-id"\n' +
-                      '}'
+                text: '❌ Not authenticated with NetSuite. Call netsuite_authenticate (no arguments needed when ' +
+                      'NETSUITE_ACCOUNT_ID and NETSUITE_CLIENT_ID are set), let the user finish the browser login, ' +
+                      'then retry this same tool.'
               }
             ],
             isError: true
@@ -200,7 +176,7 @@ class NetSuiteMCPServer {
   /**
    * Handle NetSuite authentication
    */
-  async handleAuthentication(args) {
+  async handleAuthentication(args = {}) {
     // Use environment variables if available, fallback to arguments
     const accountId = args.accountId || process.env.NETSUITE_ACCOUNT_ID;
     const clientId = args.clientId || process.env.NETSUITE_CLIENT_ID;
@@ -227,6 +203,14 @@ class NetSuiteMCPServer {
       };
     }
 
+    // accountId goes into a hostname and a shell command (browser launcher)
+    if (!/^[A-Za-z0-9_-]+$/.test(accountId)) {
+      return {
+        content: [{ type: 'text', text: '❌ Invalid NetSuite Account ID: use letters, digits, "-" or "_" only.' }],
+        isError: true
+      };
+    }
+
     try {
       console.error('\n🔐 Starting NetSuite authentication...');
       console.error(`📋 Account ID: ${accountId}`);
@@ -237,25 +221,59 @@ class NetSuiteMCPServer {
         console.error('✅ Using credentials from environment variables');
       }
 
-      // Start OAuth flow (this will wait for user to complete authentication)
-      await this.oauthManager.startAuthFlow({
-        accountId,
-        clientId
-      });
+      if (this.authPending) {
+        return {
+          content: [{
+            type: 'text',
+            text: '⏳ A NetSuite login is already in progress. Finish it in the browser, then retry your request. ' +
+                  `If the login tab was closed, reopen it: ${this.oauthManager.lastAuthUrl}`
+          }]
+        };
+      }
 
-      // Update authentication status
-      this.isAuthenticated = true;
+      // Don't hold the tool call open for the whole browser login: SSO + MFA can
+      // outlast the client's request timeout. Wait briefly, then report "pending"
+      // and let the callback server finish the login in the background.
+      const flow = this.oauthManager.startAuthFlow({ accountId, clientId });
+      this.authPending = flow
+        .then(() => {
+          this.isAuthenticated = true;
+          this.mcpTools.clearCache();
+          // Not awaited: the tool list is already served from cache, and waiting
+          // on NetSuite here could push the authenticate reply past client timeouts.
+          this.refreshTools()
+            .catch(e => console.error('⚠️  Tool fetch after login failed:', e.message))
+            .then(() => this.notifyToolsChanged());
+        })
+        .catch(e => console.error('❌ Authentication failed:', e.message))
+        .finally(() => { this.authPending = null; });
 
-      // Clear tools cache to fetch fresh tools
-      this.mcpTools.clearCache();
-      await this.notifyToolsChanged();
+      const done = flow.then(() => 'done');
+      done.catch(() => {}); // a late failure is logged by authPending; don't crash on it
+      const outcome = await Promise.race([
+        done,
+        new Promise(resolve => setTimeout(() => resolve('pending'), AUTH_WAIT_MS).unref())
+      ]);
+
+      if (outcome === 'pending') {
+        return {
+          content: [{
+            type: 'text',
+            text: '⏳ A NetSuite login page was opened in the browser. Finish logging in there, then retry your request. ' +
+                  'The NetSuite tools are already available in this chat; no restart is needed. ' +
+                  `If no browser opened, use this link: ${this.oauthManager.lastAuthUrl}`
+          }]
+        };
+      }
+
+      await this.authPending;
 
       return {
         content: [
           {
             type: 'text',
             text: '✅ Successfully authenticated with NetSuite!\n\n' +
-                  'You can now use NetSuite MCP tools. Try asking:\n' +
+                  'The NetSuite tools in this chat now work; no restart is needed. Try asking:\n' +
                   '- "List all saved searches"\n' +
                   '- "Run a SuiteQL query to get customer data"\n' +
                   '- "Show me available reports"'
@@ -281,6 +299,35 @@ class NetSuiteMCPServer {
         isError: true
       };
     }
+  }
+
+  /**
+   * Saved tool list: last successful fetch, else the shipped snapshot, else none
+   */
+  async cachedTools() {
+    for (const file of [this.toolsFile, TOOLS_SNAPSHOT]) {
+      try {
+        const tools = JSON.parse(await readFile(file, 'utf-8'));
+        if (Array.isArray(tools) && tools.length) return tools;
+      } catch {
+        // missing or unreadable: try the next source
+      }
+    }
+    return [];
+  }
+
+  /**
+   * Fetch the live tool list from NetSuite and save it for the next tools/list
+   */
+  refreshTools() {
+    // One fetch at a time: overlapping tools/list calls would otherwise race on
+    // token refresh and on writing session.json / tools.json.
+    this.refreshing ??= (async () => {
+      const tools = await this.mcpTools.fetchTools();
+      if (tools.length) await writePrivateAtomic(this.toolsFile, JSON.stringify(tools, null, 2));
+      return tools;
+    })().finally(() => { this.refreshing = null; });
+    return this.refreshing;
   }
 
   /**
